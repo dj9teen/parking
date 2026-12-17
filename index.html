@@ -196,6 +196,18 @@
     font-weight: 600;
   }
 
+  .sync-line {
+    margin-top: 8px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--hero-muted);
+    opacity: 0.9;
+  }
+
+  .sync-line.ok { color: #6EE7B7; }
+  .sync-line.wait { color: #FCD34D; }
+  .sync-line.err { color: #FCA5A5; }
+
   .hero-actions {
     margin-top: 14px;
     display: flex;
@@ -517,6 +529,8 @@
 
     <div id="heroMeta" class="hero-meta" style="display:none"></div>
 
+    <div id="syncLine" class="sync-line">☁️ 시트와 연결하는 중…</div>
+
     <div id="heroActions" class="hero-actions" style="display:none">
       <button id="clearBtn" class="btn-clear" type="button">출차 완료 (초기화)</button>
       <button id="cancelClearBtn" class="btn-cancel-clear" type="button" style="display:none">취소</button>
@@ -607,6 +621,13 @@
   var K_PHOTO = "parking_photo";
   var K_HIST = "parking_history";
 
+  /* 구글 시트 양방향 동기화 (웹앱 ↔ 시트 ↔ 피클 미니앱) */
+  var SYNC_URL = "https://script.google.com/macros/s/AKfycbwhluV-k_XPBj2c6-K7DYqRGKWjI0DioLC1k9h-F4QYkhp1-ghtM53cs_gDyzk2Aevr3Q/exec";
+  var K_PENDING = "parking_sync_pending";
+  var syncBusy = false;
+  var syncTimer = null;
+  var lastSyncAt = "";
+
   var floorDisplay = document.getElementById("floorDisplay");
   var zoneDisplay = document.getElementById("zoneDisplay");
   var statusPill = document.getElementById("statusPill");
@@ -628,6 +649,184 @@
   var toastDetail = document.getElementById("toastDetail");
 
   var clearConfirming = false;
+
+  function syncLineSet(txt, cls) {
+    var el = document.getElementById("syncLine");
+    if (!el) return;
+    el.textContent = txt || "";
+    el.className = "sync-line" + (cls ? " " + cls : "");
+  }
+
+  function clockHm(iso) {
+    var d = iso ? new Date(iso) : new Date();
+    if (isNaN(d.getTime())) return "";
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  function getPending() {
+    try { return JSON.parse(localStorage.getItem(K_PENDING) || "null"); } catch (e) { return null; }
+  }
+
+  function setPending(o) {
+    try { if (o) localStorage.setItem(K_PENDING, JSON.stringify(o)); else localStorage.removeItem(K_PENDING); } catch (e) {}
+  }
+
+  function markChanged() {
+    /* 저장시각 = 마지막 변경 시각 (출차 상태에서도 유지) */
+    try { localStorage.setItem(K_TIME, new Date().toISOString()); } catch (e) {}
+  }
+
+  function currentState() {
+    var floor = localStorage.getItem(K_FLOOR) || "";
+    return {
+      action: floor ? "save" : "clear",
+      status: floor ? "parked" : "cleared",
+      floor: floor,
+      zone: localStorage.getItem(K_ZONE) || "",
+      memo: localStorage.getItem(K_MEMO) || "",
+      car: localStorage.getItem(K_CAR) || "9885",
+      savedAt: localStorage.getItem(K_TIME) || new Date().toISOString()
+    };
+  }
+
+  function queueSync() {
+    setPending(currentState());
+    flushSync();
+  }
+
+  function scheduleSync() {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(queueSync, 1200);
+  }
+
+  function updateSyncLine() {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      syncLineSet("☁️ 오프라인 · 연결되면 자동 전송", "wait");
+      return;
+    }
+    if (getPending()) {
+      syncLineSet("☁️ 전송 대기 중 · 곧 시트에 저장됩니다", "wait");
+      return;
+    }
+    syncLineSet("☁️ 시트와 동기화됨" + (lastSyncAt ? " · " + clockHm(lastSyncAt) : ""), "ok");
+  }
+
+  function flushSync() {
+    var p = getPending();
+    if (!p) { updateSyncLine(); return; }
+    if (syncBusy) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) { updateSyncLine(); return; }
+    syncBusy = true;
+    var sentAt = p.savedAt;
+    syncLineSet("☁️ 시트로 보내는 중…", "wait");
+    fetch(SYNC_URL, {
+      method: "POST",
+      redirect: "follow",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ app: "parking", action: p.action, floor: p.floor, zone: p.zone, memo: p.memo, car: p.car, savedAt: p.savedAt })
+    }).then(function (r) {
+      return r.text();
+    }).then(function (txt) {
+      var j = null;
+      try { j = JSON.parse(txt); } catch (e) {}
+      syncBusy = false;
+      if (j && j.ok) {
+        var cur = getPending();
+        if (cur && cur.savedAt === sentAt) setPending(null);
+        lastSyncAt = new Date().toISOString();
+        if (j.history && mergeHistory(j.history)) render();
+        updateSyncLine();
+      } else {
+        syncLineSet("☁️ 시트 저장 실패 · 잠시 후 다시 시도", "err");
+      }
+    }).catch(function () {
+      syncBusy = false;
+      syncLineSet("☁️ 전송 실패 · 연결되면 자동 전송", "wait");
+    });
+  }
+
+  function mergeHistory(list) {
+    if (!list || !list.length) return false;
+    function key(h) { return [h.floor || "", h.zone || "", h.memo || "", h.car || ""].join("|"); }
+    var out = [];
+    var seen = {};
+    list.forEach(function (h) {
+      if (!h || !h.floor) return;
+      var k = key(h);
+      if (seen[k]) return;
+      seen[k] = 1;
+      out.push({ floor: h.floor, zone: h.zone || "", memo: h.memo || "", car: h.car || "", savedAt: h.savedAt || "" });
+    });
+    getHistory().forEach(function (h) {
+      var k = key(h);
+      if (seen[k]) return;
+      seen[k] = 1;
+      out.push(h);
+    });
+    out.sort(function (a, b) {
+      var am = a.savedAt ? new Date(a.savedAt).getTime() : 0;
+      var bm = b.savedAt ? new Date(b.savedAt).getTime() : 0;
+      return bm - am;
+    });
+    out = out.slice(0, 5);
+    if (JSON.stringify(out) === JSON.stringify(getHistory())) return false;
+    try { localStorage.setItem(K_HIST, JSON.stringify(out)); } catch (e) { return false; }
+    return true;
+  }
+
+  function applyServer(j) {
+    if (!j || !j.ok || !j.current) return false;
+    var s = j.current;
+    var sMs = s.savedAt ? new Date(s.savedAt).getTime() : 0;
+    var lRaw = localStorage.getItem(K_TIME) || "";
+    var lMs = lRaw ? new Date(lRaw).getTime() : 0;
+    var changed = false;
+    if (sMs > lMs + 1500) {
+      if (s.status === "parked" && s.floor) {
+        localStorage.setItem(K_FLOOR, s.floor);
+        localStorage.setItem(K_CAR, s.car || "9885");
+        if (s.zone) localStorage.setItem(K_ZONE, s.zone); else localStorage.removeItem(K_ZONE);
+        if (s.memo) localStorage.setItem(K_MEMO, s.memo); else localStorage.removeItem(K_MEMO);
+        localStorage.setItem(K_TIME, s.savedAt);
+      } else {
+        localStorage.removeItem(K_FLOOR);
+        localStorage.removeItem(K_ZONE);
+        localStorage.removeItem(K_MEMO);
+        localStorage.removeItem(K_PHOTO);
+        localStorage.setItem(K_TIME, s.savedAt || new Date().toISOString());
+        if (zoneInput) zoneInput.value = "";
+        if (memoInput) memoInput.value = "";
+      }
+      resetClearState();
+      changed = true;
+    }
+    if (j.history && mergeHistory(j.history)) changed = true;
+    if (changed) render();
+    return changed;
+  }
+
+  function syncLoad() {
+    if (syncBusy) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) { updateSyncLine(); return; }
+    fetch(SYNC_URL + "?app=parking&t=" + Date.now(), { cache: "no-store", redirect: "follow" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (applyServer(j)) lastSyncAt = new Date().toISOString();
+        if (!lastSyncAt) lastSyncAt = new Date().toISOString();
+        updateSyncLine();
+        flushSync();
+      })
+      .catch(function () {
+        syncLineSet("☁️ 시트 연결 안 됨 · 이 기기에만 저장", "err");
+        flushSync();
+      });
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") syncLoad();
+  });
+  window.addEventListener("online", function () { syncLoad(); });
+  window.addEventListener("focus", function () { if (!getPending()) syncLoad(); });
 
   function showToast(el) {
     el.classList.add("show");
@@ -775,6 +974,7 @@
     resetClearState();
     render();
     showToast(toastFloor);
+    queueSync();
   }
 
   function resetClearState() {
@@ -813,6 +1013,7 @@
         localStorage.setItem(K_MEMO, val);
         memoInput.value = val;
       }
+      if (localStorage.getItem(K_FLOOR)) { markChanged(); scheduleSync(); }
       render();
       showToast(toastDetail);
     });
@@ -822,6 +1023,7 @@
     var v = zoneInput.value.trim();
     if (v) localStorage.setItem(K_ZONE, v);
     else localStorage.removeItem(K_ZONE);
+    if (localStorage.getItem(K_FLOOR)) { markChanged(); scheduleSync(); }
     render();
     showToast(toastDetail);
   });
@@ -830,6 +1032,7 @@
     var v = memoInput.value.trim();
     if (v) localStorage.setItem(K_MEMO, v);
     else localStorage.removeItem(K_MEMO);
+    if (localStorage.getItem(K_FLOOR)) { markChanged(); scheduleSync(); }
     render();
     showToast(toastDetail);
   });
@@ -878,13 +1081,14 @@
     localStorage.removeItem(K_FLOOR);
     localStorage.removeItem(K_ZONE);
     localStorage.removeItem(K_MEMO);
-    localStorage.removeItem(K_TIME);
     localStorage.removeItem(K_PHOTO);
+    markChanged();
     zoneInput.value = "";
     memoInput.value = "";
     photoInput.value = "";
     resetClearState();
     render();
+    queueSync();
   });
 
   cancelClearBtn.addEventListener("click", resetClearState);
@@ -905,9 +1109,11 @@
     pushHistory(h.floor, h.zone, h.memo, h.car, now);
     render();
     showToast(toastFloor);
+    queueSync();
   });
 
   render();
+  syncLoad();
   setInterval(function () {
     if (localStorage.getItem(K_FLOOR) && localStorage.getItem(K_TIME)) {
       render();
