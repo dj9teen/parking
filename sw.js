@@ -1,6 +1,6 @@
 /* 내 주차 위치 전용 오프라인 캐시 (Service Worker)
    — 운행기록부 앱(/car-log/)과 저장소·범위·캐시가 모두 다른 독립 앱입니다. */
-const VERSION = 'parking-v1.2.0';
+const VERSION = 'parking-v1.2.1';
 const CACHE = VERSION;
 const CORE = ['./', './index.html', './manifest.json', './parking-icon-192.png', './parking-icon-512.png'];
 const NET_TIMEOUT = 3500;

@@ -23,7 +23,7 @@
 |---|---|
 | `index.html` | 앱 본체 (B5~5F 층수 버튼, 기둥·메모·사진, 최근 기록, `localStorage` 저장) |
 | `manifest.json` | PWA 매니페스트 — `id`·`start_url`·`scope` 모두 `/parking/` |
-| `sw.js` | 전용 오프라인 캐시 `parking-v1.2.0` (지하주차장처럼 신호가 없어도 열림) |
+| `sw.js` | 전용 오프라인 캐시 `parking-v1.2.1` (지하주차장처럼 신호가 없어도 열림) |
 | `parking-icon-192.png` · `parking-icon-512.png` | 홈 화면 아이콘 |
 | `.nojekyll` | GitHub Pages Jekyll 처리 생략 |
 
