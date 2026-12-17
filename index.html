@@ -805,16 +805,25 @@
     return changed;
   }
 
+  function afterServer(j) {
+    if (applyServer(j)) lastSyncAt = new Date().toISOString();
+    if (!lastSyncAt) lastSyncAt = new Date().toISOString();
+    updateSyncLine();
+    /* 시트가 비었거나 이 기기 기록이 더 최신이면 이 기기 상태를 시트에 올린다 */
+    var mineRaw = localStorage.getItem(K_TIME) || "";
+    var mineMs = mineRaw ? new Date(mineRaw).getTime() : 0;
+    var srvMs = (j && j.current && j.current.savedAt) ? new Date(j.current.savedAt).getTime() : 0;
+    if (!getPending() && mineMs && mineMs > srvMs + 1500) { queueSync(); return; }
+    flushSync();
+  }
+
   function syncLoad() {
     if (syncBusy) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) { updateSyncLine(); return; }
     fetch(SYNC_URL + "?app=parking&t=" + Date.now(), { cache: "no-store", redirect: "follow" })
       .then(function (r) { return r.json(); })
       .then(function (j) {
-        if (applyServer(j)) lastSyncAt = new Date().toISOString();
-        if (!lastSyncAt) lastSyncAt = new Date().toISOString();
-        updateSyncLine();
-        flushSync();
+        afterServer(j);
       })
       .catch(function () {
         syncLineSet("☁️ 시트 연결 안 됨 · 이 기기에만 저장", "err");
